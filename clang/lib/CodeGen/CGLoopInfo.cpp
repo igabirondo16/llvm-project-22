@@ -446,7 +446,7 @@ LoopAttributes::LoopAttributes(bool IsParallel)
       UnrollAndJamEnable(LoopAttributes::Unspecified),
       VectorizePredicateEnable(LoopAttributes::Unspecified), VectorizeWidth(0),
       VectorizeScalable(LoopAttributes::Unspecified), InterleaveCount(0),
-      UnrollCount(0), UnrollAndJamCount(0),
+      UnrollCount(0), UnrollAndJamCount(0), HedatuUnrollCount(0),
       DistributeEnable(LoopAttributes::Unspecified), PipelineDisabled(false),
       PipelineInitiationInterval(0), CodeAlign(0), MustProgress(false) {}
 
@@ -457,6 +457,7 @@ void LoopAttributes::clear() {
   InterleaveCount = 0;
   UnrollCount = 0;
   UnrollAndJamCount = 0;
+  HedatuUnrollCount = 0;
   VectorizeEnable = LoopAttributes::Unspecified;
   UnrollEnable = LoopAttributes::Unspecified;
   UnrollAndJamEnable = LoopAttributes::Unspecified;
@@ -483,7 +484,8 @@ LoopInfo::LoopInfo(BasicBlock *Header, const LoopAttributes &Attrs,
   if (!Attrs.IsParallel && Attrs.VectorizeWidth == 0 &&
       Attrs.VectorizeScalable == LoopAttributes::Unspecified &&
       Attrs.InterleaveCount == 0 && Attrs.UnrollCount == 0 &&
-      Attrs.UnrollAndJamCount == 0 && !Attrs.PipelineDisabled &&
+      Attrs.UnrollAndJamCount == 0 && Attrs.HedatuUnrollCount == 0 &&
+      !Attrs.PipelineDisabled &&
       Attrs.PipelineInitiationInterval == 0 &&
       Attrs.VectorizePredicateEnable == LoopAttributes::Unspecified &&
       Attrs.VectorizeEnable == LoopAttributes::Unspecified &&
@@ -581,6 +583,14 @@ void LoopInfo::finish() {
   SmallVector<Metadata *, 4> Args;
   Args.push_back(nullptr);
   Args.append(Properties.begin(), Properties.end());
+  // hedatu_unroll_count(N) emits the standard llvm.loop.unroll.count N (see
+  // setUnrollCount in push) plus this marker. The vectorizer reads
+  // unroll.count 1 as "no interleaving" (LoopVectorizeHints::getInterleave);
+  // the marker stops that, so the vectorizer keeps its own interleave count.
+  // From Attrs, as an unroll-and-jam split drops it.
+  if (Attrs.HedatuUnrollCount > 0)
+    Args.push_back(
+        MDNode::get(Ctx, MDString::get(Ctx, "hedatu.keep.interleave")));
   LoopID = MDNode::getDistinct(Ctx, Args);
   LoopID->replaceOperandWith(0, LoopID);
 
@@ -679,6 +689,7 @@ void LoopInfoStack::push(BasicBlock *Header, clang::ASTContext &Ctx,
         break;
       case LoopHintAttr::UnrollCount:
       case LoopHintAttr::UnrollAndJamCount:
+      case LoopHintAttr::HedatuUnrollCount:
       case LoopHintAttr::VectorizeWidth:
       case LoopHintAttr::InterleaveCount:
       case LoopHintAttr::PipelineInitiationInterval:
@@ -706,6 +717,7 @@ void LoopInfoStack::push(BasicBlock *Header, clang::ASTContext &Ctx,
         break;
       case LoopHintAttr::UnrollCount:
       case LoopHintAttr::UnrollAndJamCount:
+      case LoopHintAttr::HedatuUnrollCount:
       case LoopHintAttr::VectorizeWidth:
       case LoopHintAttr::InterleaveCount:
       case LoopHintAttr::PipelineDisabled:
@@ -727,6 +739,7 @@ void LoopInfoStack::push(BasicBlock *Header, clang::ASTContext &Ctx,
       case LoopHintAttr::VectorizePredicate:
       case LoopHintAttr::UnrollCount:
       case LoopHintAttr::UnrollAndJamCount:
+      case LoopHintAttr::HedatuUnrollCount:
       case LoopHintAttr::VectorizeWidth:
       case LoopHintAttr::InterleaveCount:
       case LoopHintAttr::Distribute:
@@ -748,6 +761,7 @@ void LoopInfoStack::push(BasicBlock *Header, clang::ASTContext &Ctx,
       case LoopHintAttr::Interleave:
       case LoopHintAttr::UnrollCount:
       case LoopHintAttr::UnrollAndJamCount:
+      case LoopHintAttr::HedatuUnrollCount:
       case LoopHintAttr::VectorizeWidth:
       case LoopHintAttr::InterleaveCount:
       case LoopHintAttr::Distribute:
@@ -784,6 +798,12 @@ void LoopInfoStack::push(BasicBlock *Header, clang::ASTContext &Ctx,
       case LoopHintAttr::UnrollAndJamCount:
         setUnrollAndJamCount(ValueInt);
         break;
+      case LoopHintAttr::HedatuUnrollCount:
+        // Exactly unroll_count(N) for the unroller; HedatuUnrollCount only
+        // adds the marker that keeps the vectorizer's interleave count.
+        setUnrollCount(ValueInt);
+        setHedatuUnrollCount(ValueInt);
+        break;
       case LoopHintAttr::PipelineInitiationInterval:
         setPipelineInitiationInterval(ValueInt);
         break;
@@ -818,7 +838,7 @@ void LoopInfoStack::push(BasicBlock *Header, clang::ASTContext &Ctx,
     // -fno-unroll-loops) and no pragmas override the decision.
     if (!CGOpts.UnrollLoops &&
         (StagedAttrs.UnrollEnable == LoopAttributes::Unspecified &&
-         StagedAttrs.UnrollCount == 0))
+         StagedAttrs.UnrollCount == 0 && StagedAttrs.HedatuUnrollCount == 0))
       setUnrollState(LoopAttributes::Disable);
 
   /// Stage the attributes.

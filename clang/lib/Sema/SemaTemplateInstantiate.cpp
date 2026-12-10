@@ -2181,8 +2181,11 @@ TemplateInstantiator::TransformLoopHintAttr(const LoopHintAttr *LH) {
 
   llvm::APSInt ValueAPS =
       TransformedExpr->EvaluateKnownConstInt(getSema().getASTContext());
-  // The values of 0 and 1 block any unrolling of the loop.
-  if (ValueAPS.isZero() || ValueAPS.isOne()) {
+  // The values of 0 and 1 block any unrolling of the loop. Not for
+  // hedatu_unroll_count: unroll(disable) would also make the vectorizer
+  // stop interleaving, which that hint exists to avoid.
+  if (Option != LoopHintAttr::HedatuUnrollCount &&
+      (ValueAPS.isZero() || ValueAPS.isOne())) {
     Option = LoopHintAttr::Unroll;
     State = LoopHintAttr::Disable;
   }

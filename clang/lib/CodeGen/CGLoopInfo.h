@@ -70,6 +70,11 @@ struct LoopAttributes {
   /// llvm.unroll.
   unsigned UnrollAndJamCount;
 
+  /// hedatu_unroll_count(N): N is also stored in UnrollCount; a nonzero value
+  /// here only adds the hedatu.keep.interleave marker, so unroll_count 1
+  /// does not turn the vectorizer's interleaving off.
+  unsigned HedatuUnrollCount;
+
   /// Value for llvm.loop.distribute.enable metadata.
   LVEnableState DistributeEnable;
 
@@ -283,6 +288,9 @@ public:
 
   /// \brief Set the unroll count for the next loop pushed.
   void setUnrollAndJamCount(unsigned C) { StagedAttrs.UnrollAndJamCount = C; }
+
+  /// Set the hedatu unroll count for the next loop pushed.
+  void setHedatuUnrollCount(unsigned C) { StagedAttrs.HedatuUnrollCount = C; }
 
   /// Set the pipeline disabled state.
   void setPipelineDisabled(bool S) { StagedAttrs.PipelineDisabled = S; }

@@ -28,6 +28,7 @@
 
 #include "llvm/ADT/MapVector.h"
 #include "llvm/Analysis/LoopAccessAnalysis.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Support/TypeSize.h"
 #include "llvm/Transforms/Utils/LoopUtils.h"
 
@@ -143,8 +144,11 @@ public:
     if (Interleave.Value)
       return Interleave.Value;
     // If interleaving is not explicitly set, assume that if we do not want
-    // unrolling, we also don't want any interleaving.
-    if (llvm::hasUnrollTransformation(TheLoop) & TM_Disable)
+    // unrolling, we also don't want any interleaving. hedatu: not when the
+    // count comes from hedatu_unroll_count (hedatu.keep.interleave), which
+    // exists to set the unroll factor without touching interleaving.
+    if ((llvm::hasUnrollTransformation(TheLoop) & TM_Disable) &&
+        !llvm::getBooleanLoopAttribute(TheLoop, "hedatu.keep.interleave"))
       return 1;
     return 0;
   }

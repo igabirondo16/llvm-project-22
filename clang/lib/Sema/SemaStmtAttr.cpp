@@ -139,6 +139,7 @@ static Attr *handleLoopHintAttr(Sema &S, Stmt *St, const ParsedAttr &A,
                  .Case("interleave_count", LoopHintAttr::InterleaveCount)
                  .Case("unroll", LoopHintAttr::Unroll)
                  .Case("unroll_count", LoopHintAttr::UnrollCount)
+                 .Case("hedatu_unroll_count", LoopHintAttr::HedatuUnrollCount)
                  .Case("pipeline", LoopHintAttr::PipelineDisabled)
                  .Case("pipeline_initiation_interval",
                        LoopHintAttr::PipelineInitiationInterval)
@@ -157,6 +158,7 @@ static Attr *handleLoopHintAttr(Sema &S, Stmt *St, const ParsedAttr &A,
         State = LoopHintAttr::FixedWidth;
     } else if (Option == LoopHintAttr::InterleaveCount ||
                Option == LoopHintAttr::UnrollCount ||
+               Option == LoopHintAttr::HedatuUnrollCount ||
                Option == LoopHintAttr::PipelineInitiationInterval) {
       assert(ValueExpr && "Attribute must have a valid value expression.");
       if (S.CheckLoopHintExpr(ValueExpr, St->getBeginLoc(),
@@ -504,6 +506,7 @@ CheckForIncompatibleAttributes(Sema &S,
       break;
     case LoopHintAttr::Unroll:
     case LoopHintAttr::UnrollCount:
+    case LoopHintAttr::HedatuUnrollCount:
       Category = Unroll;
       break;
     case LoopHintAttr::UnrollAndJam:
