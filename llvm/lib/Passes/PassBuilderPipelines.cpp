@@ -116,6 +116,7 @@
 #include "llvm/Transforms/Scalar/LoopPassManager.h"
 #include "llvm/Transforms/Scalar/LoopRotation.h"
 #include "llvm/Transforms/Scalar/LoopSimplifyCFG.h"
+#include "llvm/Transforms/Scalar/LoopIDStamper.h"
 #include "llvm/Transforms/Scalar/LoopSink.h"
 #include "llvm/Transforms/Scalar/LoopUnrollAndJamPass.h"
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
@@ -1132,6 +1133,12 @@ PassBuilder::buildModuleSimplificationPipeline(OptimizationLevel Level,
     MPM.addPass(CoroEarlyPass());
 
     FunctionPassManager EarlyFPM;
+    // Stamp every loop with an optimization-stable !"hedatu.loop.id" tuple
+    // BEFORE the inliner and any loop transform runs, while the loop
+    // header's source location still matches the front end's -- for
+    // building loop-unroll training data (see LoopIDStamperPass).
+    if (StampLoopIDs)
+      EarlyFPM.addPass(LoopIDStamperPass());
     EarlyFPM.addPass(EntryExitInstrumenterPass(/*PostInlining=*/false));
     // Lower llvm.expect to metadata before attempting transforms.
     // Compare/branch metadata may alter the behavior of passes like

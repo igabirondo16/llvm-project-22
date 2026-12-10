@@ -39,6 +39,7 @@ add_llvm_component_library(LLVMScalarOpts
   LoopInstSimplify.cpp
   LoopInterchange.cpp
   LoopFlatten.cpp
+  LoopIDStamper.cpp
   LoopLoadElimination.cpp
   LoopPassManager.cpp
   LoopPredication.cpp

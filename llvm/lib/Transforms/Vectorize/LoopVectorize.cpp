@@ -7532,7 +7532,7 @@ DenseMap<const SCEV *, Value *> LoopVectorizationPlanner::executePlan(
       HeaderVPBB, BestVPlan, VectorizingEpilogue, LID, OrigAverageTripCount,
       OrigLoopInvocationWeight,
       estimateElementCount(BestVF * BestUF, CM.getVScaleForTuning()),
-      DisableRuntimeUnroll);
+      DisableRuntimeUnroll, BestVF, BestUF);
 
   // 3. Fix the vectorized code: take care of header phi's, live-outs,
   //    predication, updating analyses.

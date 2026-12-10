@@ -43,6 +43,7 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/GraphWriter.h"
 #include "llvm/Support/raw_ostream.h"
+#include "llvm/Transforms/Scalar/LoopIDStamper.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/LoopVersioning.h"
 #include "llvm/Transforms/Vectorize/LoopVectorizationLegality.h"
@@ -1637,7 +1638,7 @@ void LoopVectorizationPlanner::updateLoopMetadataAndProfileInfo(
     bool VectorizingEpilogue, MDNode *OrigLoopID,
     std::optional<unsigned> OrigAverageTripCount,
     unsigned OrigLoopInvocationWeight, unsigned EstimatedVFxUF,
-    bool DisableRuntimeUnroll) {
+    bool DisableRuntimeUnroll, ElementCount VF, unsigned UF) {
   // Update the metadata of the scalar loop. Skip the update when vectorizing
   // the epilogue loop to ensure it is updated only once. Also skip the update
   // when the scalar loop became unreachable.
@@ -1654,6 +1655,9 @@ void LoopVectorizationPlanner::updateLoopMetadataAndProfileInfo(
       LoopVectorizeHints Hints(OrigLoop, true, *ORE);
       Hints.setAlreadyVectorized();
     }
+
+    if (StampLoopIDs)
+      setHedatuLoopRole(*OrigLoop, HedatuLoopRoleScalarRemainder);
   }
 
   if (!VectorLoop)
@@ -1678,6 +1682,12 @@ void LoopVectorizationPlanner::updateLoopMetadataAndProfileInfo(
   TTI.getUnrollingPreferences(VectorLoop, *PSE.getSE(), UP, ORE);
   if (!UP.UnrollVectorizedLoop || VectorizingEpilogue)
     addRuntimeUnrollDisableMetaData(VectorLoop);
+
+  if (StampLoopIDs)
+    setHedatuLoopRole(*VectorLoop,
+                      VectorizingEpilogue ? HedatuLoopRoleEpilogueVector
+                                          : HedatuLoopRoleMainVector,
+                      VF.getKnownMinValue(), VF.isScalable(), UF);
 
   // Set/update profile weights for the vector and remainder loops as original
   // loop iterations are now distributed among them. Note that original loop
