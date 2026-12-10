@@ -129,6 +129,9 @@
 #include "llvm/Transforms/Scalar/LowerMatrixIntrinsics.h"
 #include "llvm/Transforms/Scalar/MemCpyOptimizer.h"
 #include "llvm/Transforms/Scalar/MergedLoadStoreMotion.h"
+#include "llvm/Transforms/Scalar/MLLoopUnrollPass.h"
+#include "llvm/Transforms/Scalar/MLLoopUnrollPass2.h"
+#include "llvm/Transforms/Scalar/MLLoopUnrollPass3.h"
 #include "llvm/Transforms/Scalar/NewGVN.h"
 #include "llvm/Transforms/Scalar/Reassociate.h"
 #include "llvm/Transforms/Scalar/SCCP.h"
@@ -218,6 +221,25 @@ static cl::opt<bool>
 static cl::opt<bool> EnableUnrollAndJam("enable-unroll-and-jam",
                                         cl::init(false), cl::Hidden,
                                         cl::desc("Enable Unroll And Jam Pass"));
+
+static cl::opt<bool> EnableMLLoopUnroll(
+    "enable-ml-loop-unroll", cl::init(false), cl::Hidden,
+    cl::desc("Replace LoopUnrollPass with the ML-driven MLLoopUnrollPass in "
+             "the default pipeline"));
+
+static cl::opt<bool> EnableMLLoopUnroll2(
+    "enable-ml-loop-unroll2", cl::init(false), cl::Hidden,
+    cl::desc("Replace LoopUnrollPass with the two-stage ML-driven "
+             "MLLoopUnrollPass2 (gate + picker, falling back to the default "
+             "heuristic rather than a no-op) in the default pipeline. Takes "
+             "priority over -enable-ml-loop-unroll if both are set."));
+
+static cl::opt<bool> EnableMLLoopUnroll3(
+    "enable-ml-loop-unroll3", cl::init(false), cl::Hidden,
+    cl::desc("Replace LoopUnrollPass with MLLoopUnrollPass3 (factor-wise "
+             "gain model, -ml-loop-unroll3-model-path / -features-path) in "
+             "the default pipeline. Takes priority over the other ML "
+             "unroll passes."));
 
 static cl::opt<bool> EnableLoopFlatten("enable-loop-flatten", cl::init(false),
                                        cl::Hidden,
@@ -1135,6 +1157,20 @@ PassBuilder::buildModuleSimplificationPipeline(OptimizationLevel Level,
     MPM.addPass(InferFunctionAttrsPass());
     MPM.addPass(CoroEarlyPass());
 
+    // MLLoopUnrollPass consumes hedatu.loop.id/role metadata at inference
+    // time (hedatu::buildLoopSamples, LoopSampleBuilder.h) exactly like
+    // LoopSamplePrinterPass does for training-data extraction -- force the
+    // GLOBAL StampLoopIDs flag on, not just this function's local check
+    // below, since LoopVectorizationPlanner::updateLoopMetadataAndProfileInfo
+    // (VPlan.cpp) gates ITS OWN role stamping on that same global flag,
+    // independently of whether LoopIDStamperPass itself got added to the
+    // pipeline. Without this, every fragment defaults to
+    // FragmentRole::Scalar and a genuinely vectorized loop's main-vector/
+    // scalar fragments collide (LoopSample::Ambiguous), silently feeding
+    // the model a wrong, degraded input instead of what it was trained on.
+    if (EnableMLLoopUnroll || EnableMLLoopUnroll2 || EnableMLLoopUnroll3)
+      StampLoopIDs = true;
+
     FunctionPassManager EarlyFPM;
     // Stamp every loop with an optimization-stable !"hedatu.loop.id" tuple
     // BEFORE the inliner and any loop transform runs, while the loop
@@ -1359,12 +1395,19 @@ void PassBuilder::addVectorPasses(OptimizationLevel Level,
     // Emit one JSON row per source loop (static features + IR2Vec
     // embeddings, by role) for building loop-unroll training data. Runs at
     // the LoopUnrollPass slot, before any unrolling, so it matches what
-    // the unroller sees.
+    // MLLoopUnrollPass would see.
     if (!EmitLoopSamplesDir.empty())
       FPM.addPass(LoopSamplePrinterPass(EmitLoopSamplesDir));
-    FPM.addPass(LoopUnrollPass(LoopUnrollOptions(
-        Level.getSpeedupLevel(), /*OnlyWhenForced=*/!PTO.LoopUnrolling,
-        PTO.ForgetAllSCEVInLoopUnroll)));
+    if (EnableMLLoopUnroll3)
+      FPM.addPass(MLLoopUnrollPass3());
+    else if (EnableMLLoopUnroll2)
+      FPM.addPass(MLLoopUnrollPass2());
+    else if (EnableMLLoopUnroll)
+      FPM.addPass(MLLoopUnrollPass());
+    else
+      FPM.addPass(LoopUnrollPass(LoopUnrollOptions(
+          Level.getSpeedupLevel(), /*OnlyWhenForced=*/!PTO.LoopUnrolling,
+          PTO.ForgetAllSCEVInLoopUnroll)));
     FPM.addPass(WarnMissedTransformationsPass());
     // Now that we are done with loop unrolling, be it either by LoopVectorizer,
     // or LoopUnroll passes, some variable-offset GEP's into alloca's could have
@@ -1457,12 +1500,19 @@ void PassBuilder::addVectorPasses(OptimizationLevel Level,
     // Emit one JSON row per source loop (static features + IR2Vec
     // embeddings, by role) for building loop-unroll training data. Runs at
     // the LoopUnrollPass slot, before any unrolling, so it matches what
-    // the unroller sees.
+    // MLLoopUnrollPass would see.
     if (!EmitLoopSamplesDir.empty())
       FPM.addPass(LoopSamplePrinterPass(EmitLoopSamplesDir));
-    FPM.addPass(LoopUnrollPass(LoopUnrollOptions(
-        Level.getSpeedupLevel(), /*OnlyWhenForced=*/!PTO.LoopUnrolling,
-        PTO.ForgetAllSCEVInLoopUnroll)));
+    if (EnableMLLoopUnroll3)
+      FPM.addPass(MLLoopUnrollPass3());
+    else if (EnableMLLoopUnroll2)
+      FPM.addPass(MLLoopUnrollPass2());
+    else if (EnableMLLoopUnroll)
+      FPM.addPass(MLLoopUnrollPass());
+    else
+      FPM.addPass(LoopUnrollPass(LoopUnrollOptions(
+          Level.getSpeedupLevel(), /*OnlyWhenForced=*/!PTO.LoopUnrolling,
+          PTO.ForgetAllSCEVInLoopUnroll)));
     FPM.addPass(WarnMissedTransformationsPass());
     // Now that we are done with loop unrolling, be it either by LoopVectorizer,
     // or LoopUnroll passes, some variable-offset GEP's into alloca's could have
@@ -1656,11 +1706,12 @@ PassBuilder::buildModuleOptimizationPipeline(OptimizationLevel Level,
                           .speculateUnpredictables(true)
                           .hoistLoadsStoresWithCondFaulting(true)));
 
-  // emit-loop-samples treats a vocabulary as optional (feature-only runs
-  // need none) -- only require it when one was actually configured, so
-  // IR2VecVocabAnalysis::run() doesn't hard error over a path nobody asked
-  // it to read.
-  if (!EmitLoopSamplesDir.empty() && ir2vec::hasVocabulary())
+  // Unlike MLLoopUnroll, emit-loop-samples treats a vocabulary as
+  // optional (feature-only runs need none) -- only require it when one
+  // was actually configured, so IR2VecVocabAnalysis::run() doesn't hard
+  // error over a path nobody asked it to read.
+  if (EnableMLLoopUnroll || EnableMLLoopUnroll2 ||
+      (!EmitLoopSamplesDir.empty() && ir2vec::hasVocabulary()))
     MPM.addPass(RequireAnalysisPass<IR2VecVocabAnalysis, Module>());
 
   // Add the core optimizing pipeline.
@@ -2280,7 +2331,8 @@ PassBuilder::buildLTODefaultPipeline(OptimizationLevel Level,
   MainFPM.addPass(JumpThreadingPass());
   // See the matching comment in addVectorPasses: a vocabulary is optional
   // for emit-loop-samples, so only require it when one is configured.
-  if (!EmitLoopSamplesDir.empty() && ir2vec::hasVocabulary())
+  if (EnableMLLoopUnroll || EnableMLLoopUnroll2 ||
+      (!EmitLoopSamplesDir.empty() && ir2vec::hasVocabulary()))
     MPM.addPass(RequireAnalysisPass<IR2VecVocabAnalysis, Module>());
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(MainFPM),
                                                 PTO.EagerlyInvalidateAnalyses));

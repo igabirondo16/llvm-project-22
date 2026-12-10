@@ -12,6 +12,7 @@
 #include "llvm/Analysis/LoopAnalysisManager.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Support/CommandLine.h"
+#include "llvm/Transforms/Utils/UnrollLoop.h"
 #include <optional>
 
 namespace llvm {
@@ -143,6 +144,39 @@ public:
   void printPipeline(raw_ostream &OS,
                      function_ref<StringRef(StringRef)> MapClassName2PassName);
 };
+
+/// Decides whether (and how) to unroll a single loop \p L using
+/// LoopUnrollPass's own cost-model-driven heuristic, and applies that
+/// decision. This is the exact per-loop logic LoopUnrollPass::run() calls
+/// for every loop in its worklist; it is exposed here so other passes that
+/// replace LoopUnrollPass's profitability decision for some loops (e.g.
+/// MLLoopUnrollPass, for loops its model does not confidently override) can
+/// fall back to the same default heuristic for the rest, rather than
+/// duplicating it or leaving those loops untouched.
+///
+/// \p ProvidedCount, if set, overrides the cost model's own count entirely
+/// (as -unroll-count does); leave it std::nullopt to let the heuristic pick.
+/// The other Provided* parameters mirror LoopUnrollOptions' fields and
+/// likewise default to the global cl::opt flags when left unset. \p L must
+/// be in loop-simplify form for anything to happen; callers that cannot
+/// guarantee this upfront (MLLoopUnrollPass canonicalizes each loop it
+/// visits before calling in) get back LoopUnrollResult::Unmodified instead
+/// of a crash.
+LLVM_ABI LoopUnrollResult tryToUnrollLoop(
+    Loop *L, DominatorTree &DT, LoopInfo *LI, ScalarEvolution &SE,
+    const TargetTransformInfo &TTI, AssumptionCache &AC,
+    OptimizationRemarkEmitter &ORE, BlockFrequencyInfo *BFI,
+    ProfileSummaryInfo *PSI, bool PreserveLCSSA, int OptLevel,
+    bool OnlyFullUnroll, bool OnlyWhenForced, bool ForgetAllSCEV,
+    std::optional<unsigned> ProvidedCount,
+    std::optional<unsigned> ProvidedThreshold,
+    std::optional<bool> ProvidedAllowPartial,
+    std::optional<bool> ProvidedRuntime,
+    std::optional<bool> ProvidedUpperBound,
+    std::optional<bool> ProvidedAllowPeeling,
+    std::optional<bool> ProvidedAllowProfileBasedPeeling,
+    std::optional<unsigned> ProvidedFullUnrollMaxCount,
+    AAResults *AA = nullptr);
 
 } // end namespace llvm
 

@@ -1,3 +1,8 @@
+set(MLLoopUnrollLinkDeps)
+if (LLVM_HAVE_ONNXRUNTIME)
+  list(APPEND MLLoopUnrollLinkDeps onnxruntime::onnxruntime)
+endif()
+
 add_llvm_component_library(LLVMScalarOpts
   ADCE.cpp
   AlignmentFromAssumptions.cpp
@@ -66,6 +71,9 @@ add_llvm_component_library(LLVMScalarOpts
   MemCpyOptimizer.cpp
   MergeICmps.cpp
   MergedLoadStoreMotion.cpp
+  MLLoopUnrollPass.cpp
+  MLLoopUnrollPass2.cpp
+  MLLoopUnrollPass3.cpp
   NaryReassociate.cpp
   NewGVN.cpp
   PartiallyInlineLibCalls.cpp
@@ -109,4 +117,7 @@ add_llvm_component_library(LLVMScalarOpts
   ProfileData
   Support
   TransformUtils
+
+  LINK_LIBS
+  ${MLLoopUnrollLinkDeps}
   )

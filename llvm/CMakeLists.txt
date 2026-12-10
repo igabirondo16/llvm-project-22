@@ -1169,6 +1169,18 @@ if (LLVM_HAVE_TFLITE)
   find_package(tensorflow-lite REQUIRED)
 endif()
 
+# ONNX Runtime backend, used by MLLoopUnrollPass to evaluate a learned
+# unroll-factor speedup predictor exported as a .onnx file. Expects a
+# source build of ONNX Runtime installed with CMake package support (i.e.
+# built with --build_shared_lib and `cmake --install`, which generates
+# lib/cmake/onnxruntime/onnxruntimeConfig.cmake exposing the
+# onnxruntime::onnxruntime imported target); point -Donnxruntime_DIR at
+# that directory, or add it to CMAKE_PREFIX_PATH.
+set(LLVM_HAVE_ONNXRUNTIME "" CACHE BOOL "Use ONNX Runtime")
+if (LLVM_HAVE_ONNXRUNTIME)
+  find_package(onnxruntime CONFIG REQUIRED)
+endif()
+
 set(LLVM_ENABLE_PROFCHECK OFF CACHE BOOL "Enable profile checking in test tools")
 
 # For up-to-date instructions for installing the Tensorflow dependency, refer to
