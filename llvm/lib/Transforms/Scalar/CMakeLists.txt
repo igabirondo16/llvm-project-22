@@ -39,11 +39,17 @@ add_llvm_component_library(LLVMScalarOpts
   LoopInstSimplify.cpp
   LoopInterchange.cpp
   LoopFlatten.cpp
+  LoopFeaturePrinter.cpp
+  LoopGraphBuilder.cpp
   LoopIDStamper.cpp
+  LoopPointerRangesPrinter.cpp
   LoopLoadElimination.cpp
   LoopPassManager.cpp
   LoopPredication.cpp
   LoopRotation.cpp
+  LoopFacts.cpp
+  LoopSampleBuilder.cpp
+  LoopSamplePrinter.cpp
   LoopSimplifyCFG.cpp
   LoopStrengthReduce.cpp
   LoopTermFold.cpp
@@ -63,6 +69,9 @@ add_llvm_component_library(LLVMScalarOpts
   NaryReassociate.cpp
   NewGVN.cpp
   PartiallyInlineLibCalls.cpp
+  PerfographGraph.cpp
+  PerfographGraphBuilder.cpp
+  PerfographWriters.cpp
   PlaceSafepoints.cpp
   Reassociate.cpp
   Reg2Mem.cpp

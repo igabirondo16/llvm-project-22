@@ -36,6 +36,7 @@
 #define LLVM_ANALYSIS_IR2VEC_H
 
 #include "llvm/ADT/DenseMap.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/IR/Type.h"
@@ -53,6 +54,8 @@ class Module;
 class BasicBlock;
 class Instruction;
 class Function;
+class Loop;
+class LoopInfo;
 class Value;
 class raw_ostream;
 class LLVMContext;
@@ -77,6 +80,14 @@ LLVM_ABI extern cl::opt<float> OpcWeight;
 LLVM_ABI extern cl::opt<float> TypeWeight;
 LLVM_ABI extern cl::opt<float> ArgWeight;
 LLVM_ABI extern cl::opt<IR2VecKind> IR2VecEmbeddingKind;
+
+/// True if `-ir2vec-vocab-path` was given a non-empty path. The option
+/// itself (`VocabFile`) is file-local to IR2Vec.cpp; this lets a caller
+/// (e.g. the pipeline builder, deciding whether to require
+/// IR2VecVocabAnalysis for a consumer that treats a vocabulary as
+/// optional) check for one without IR2VecVocabAnalysis::run()'s own
+/// "path not specified" hard error.
+LLVM_ABI bool hasVocabulary();
 
 /// Embedding is a datatype that wraps std::vector<double>. It provides
 /// additional functionality for arithmetic and comparison operations.
@@ -605,6 +616,47 @@ public:
       : Embedder(F, Vocab) {}
   void invalidateEmbeddings() override { InstVecMap.clear(); }
 };
+
+/// Computes a loop-scope IR2Vec embedding as the sum of \p Emb's basic-block
+/// vectors over every block in \p L (L.blocks()). This mirrors exactly how
+/// Embedder::getFunctionVector() composes a function-scope embedding,
+/// restricted to the loop's blocks -- it is the single definition shared by
+/// training-data extraction (LoopSampleBuilder.h) and the in-pipeline
+/// consumer (MLLoopUnrollPass), so both agree byte-for-byte.
+///
+/// The embedding reflects whatever state \p L is in when this is called; the
+/// caller is responsible for performing (or deliberately skipping) loop
+/// canonicalization identically on every code path whose embeddings must
+/// match. \p Dim must be the embedder's vocabulary dimension.
+LLVM_ABI Embedding computeLoopEmbedding(const Loop &L, const Embedder &Emb,
+                                        unsigned Dim);
+
+/// One "source loop": every innermost IR loop that shares a source location,
+/// plus their combined embedding. The loop vectorizer splits a single
+/// source loop into a vector body and a scalar-remainder loop -- both carry
+/// the original loop's DebugLoc -- and later passes can leave further
+/// same-location fragments; they are all one loop as written, so their
+/// embeddings are summed.
+struct SourceLoopEmbedding {
+  /// Innermost IR loops making up this source loop, in LoopInfo preorder.
+  SmallVector<Loop *, 2> Loops;
+  /// Source line/column from the group's first loop; {0, 0} if unavailable.
+  unsigned Line = 0;
+  unsigned Col = 0;
+  /// Sum of computeLoopEmbedding() over every loop in \c Loops.
+  Embedding Vector;
+};
+
+/// Groups every innermost loop in \p LI by source location and returns one
+/// SourceLoopEmbedding per group, ordered by (Line, Col). Loops with no
+/// usable DebugLoc each form their own singleton group (an unidentifiable
+/// loop cannot be merged with anything). Used by MLLoopUnrollPass
+/// (inference); LoopSampleBuilder.h groups training-data loops the same
+/// way but by hedatu loop identity rather than source location alone -- see
+/// hedatu::buildLoopSamples. \p Dim must be the embedder's vocabulary
+/// dimension.
+LLVM_ABI SmallVector<SourceLoopEmbedding>
+computeGroupedLoopEmbeddings(LoopInfo &LI, const Embedder &Emb, unsigned Dim);
 
 } // namespace ir2vec
 

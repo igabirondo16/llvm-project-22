@@ -23,6 +23,7 @@
 #include "llvm/Analysis/GlobalsModRef.h"
 #include "llvm/Analysis/InlineAdvisor.h"
 #include "llvm/Analysis/InstCount.h"
+#include "llvm/Analysis/IR2Vec.h"
 #include "llvm/Analysis/ProfileSummaryInfo.h"
 #include "llvm/Analysis/ScopedNoAliasAA.h"
 #include "llvm/Analysis/TypeBasedAliasAnalysis.h"
@@ -117,6 +118,8 @@
 #include "llvm/Transforms/Scalar/LoopRotation.h"
 #include "llvm/Transforms/Scalar/LoopSimplifyCFG.h"
 #include "llvm/Transforms/Scalar/LoopIDStamper.h"
+#include "llvm/Transforms/Scalar/LoopPointerRangesPrinter.h"
+#include "llvm/Transforms/Scalar/LoopSamplePrinter.h"
 #include "llvm/Transforms/Scalar/LoopSink.h"
 #include "llvm/Transforms/Scalar/LoopUnrollAndJamPass.h"
 #include "llvm/Transforms/Scalar/LoopUnrollPass.h"
@@ -1326,6 +1329,12 @@ void PassBuilder::addVectorPasses(OptimizationLevel Level,
                                   ThinOrFullLTOPhase LTOPhase) {
   const bool IsFullLTO = LTOPhase == ThinOrFullLTOPhase::FullLTOPostLink;
 
+  // Dump each innermost loop's per-pointer access footprint BEFORE the
+  // vectorizer rewrites loops -- the scalar loop gives ScalarEvolution a
+  // clean, source-shaped expression (see LoopPointerRangesPrinterPass).
+  if (!EmitLoopPointerRangesDir.empty())
+    FPM.addPass(LoopPointerRangesPrinterPass(EmitLoopPointerRangesDir));
+
   FPM.addPass(LoopVectorizePass(
       LoopVectorizeOptions(!PTO.LoopInterleaving, !PTO.LoopVectorization)));
 
@@ -1347,6 +1356,12 @@ void PassBuilder::addVectorPasses(OptimizationLevel Level,
     if (EnableUnrollAndJam && PTO.LoopUnrolling)
       FPM.addPass(createFunctionToLoopPassAdaptor(
           LoopUnrollAndJamPass(Level.getSpeedupLevel())));
+    // Emit one JSON row per source loop (static features + IR2Vec
+    // embeddings, by role) for building loop-unroll training data. Runs at
+    // the LoopUnrollPass slot, before any unrolling, so it matches what
+    // the unroller sees.
+    if (!EmitLoopSamplesDir.empty())
+      FPM.addPass(LoopSamplePrinterPass(EmitLoopSamplesDir));
     FPM.addPass(LoopUnrollPass(LoopUnrollOptions(
         Level.getSpeedupLevel(), /*OnlyWhenForced=*/!PTO.LoopUnrolling,
         PTO.ForgetAllSCEVInLoopUnroll)));
@@ -1439,6 +1454,12 @@ void PassBuilder::addVectorPasses(OptimizationLevel Level,
       FPM.addPass(createFunctionToLoopPassAdaptor(
           LoopUnrollAndJamPass(Level.getSpeedupLevel())));
     }
+    // Emit one JSON row per source loop (static features + IR2Vec
+    // embeddings, by role) for building loop-unroll training data. Runs at
+    // the LoopUnrollPass slot, before any unrolling, so it matches what
+    // the unroller sees.
+    if (!EmitLoopSamplesDir.empty())
+      FPM.addPass(LoopSamplePrinterPass(EmitLoopSamplesDir));
     FPM.addPass(LoopUnrollPass(LoopUnrollOptions(
         Level.getSpeedupLevel(), /*OnlyWhenForced=*/!PTO.LoopUnrolling,
         PTO.ForgetAllSCEVInLoopUnroll)));
@@ -1634,6 +1655,13 @@ PassBuilder::buildModuleOptimizationPipeline(OptimizationLevel Level,
                           .convertSwitchToArithmetic(true)
                           .speculateUnpredictables(true)
                           .hoistLoadsStoresWithCondFaulting(true)));
+
+  // emit-loop-samples treats a vocabulary as optional (feature-only runs
+  // need none) -- only require it when one was actually configured, so
+  // IR2VecVocabAnalysis::run() doesn't hard error over a path nobody asked
+  // it to read.
+  if (!EmitLoopSamplesDir.empty() && ir2vec::hasVocabulary())
+    MPM.addPass(RequireAnalysisPass<IR2VecVocabAnalysis, Module>());
 
   // Add the core optimizing pipeline.
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(OptimizePM),
@@ -2250,6 +2278,10 @@ PassBuilder::buildLTODefaultPipeline(OptimizationLevel Level,
 
   invokePeepholeEPCallbacks(MainFPM, Level);
   MainFPM.addPass(JumpThreadingPass());
+  // See the matching comment in addVectorPasses: a vocabulary is optional
+  // for emit-loop-samples, so only require it when one is configured.
+  if (!EmitLoopSamplesDir.empty() && ir2vec::hasVocabulary())
+    MPM.addPass(RequireAnalysisPass<IR2VecVocabAnalysis, Module>());
   MPM.addPass(createModuleToFunctionPassAdaptor(std::move(MainFPM),
                                                 PTO.EagerlyInvalidateAnalyses));
 

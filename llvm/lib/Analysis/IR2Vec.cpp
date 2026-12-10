@@ -14,10 +14,14 @@
 #include "llvm/Analysis/IR2Vec.h"
 
 #include "llvm/ADT/DepthFirstIterator.h"
+#include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/Sequence.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/Statistic.h"
+#include "llvm/Analysis/LoopInfo.h"
 #include "llvm/IR/CFG.h"
+#include "llvm/IR/DebugLoc.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PassManager.h"
 #include "llvm/Support/Debug.h"
@@ -25,6 +29,7 @@
 #include "llvm/Support/Error.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/Format.h"
+#include "llvm/Support/IOSandbox.h"
 #include "llvm/Support/MemoryBuffer.h"
 
 using namespace llvm;
@@ -61,6 +66,8 @@ cl::opt<IR2VecKind> IR2VecEmbeddingKind(
                           "Generate flow-aware embeddings")),
     cl::init(IR2VecKind::Symbolic), cl::desc("IR2Vec embedding kind"),
     cl::cat(IR2VecCategory));
+
+bool hasVocabulary() { return !VocabFile.empty(); }
 
 } // namespace ir2vec
 } // namespace llvm
@@ -183,6 +190,54 @@ Embedding Embedder::computeEmbeddings(const BasicBlock &BB) const {
   for (const auto &I : BB.instructionsWithoutDebug())
     BBVector += computeEmbeddings(I);
   return BBVector;
+}
+
+Embedding ir2vec::computeLoopEmbedding(const Loop &L, const Embedder &Emb,
+                                       unsigned Dim) {
+  Embedding LoopVector(Dim, 0.0);
+  for (const BasicBlock *BB : L.blocks())
+    LoopVector += Emb.getBBVector(*BB);
+  return LoopVector;
+}
+
+SmallVector<SourceLoopEmbedding>
+ir2vec::computeGroupedLoopEmbeddings(LoopInfo &LI, const Embedder &Emb,
+                                     unsigned Dim) {
+  // Group innermost loops by source (line, col). A loop with no usable
+  // DebugLoc gets a unique key so it never merges with another loop.
+  MapVector<std::pair<unsigned, unsigned>, SmallVector<Loop *, 2>> Groups;
+  unsigned NoLocCounter = 0;
+  for (Loop *L : LI.getLoopsInPreorder()) {
+    if (!L->isInnermost())
+      continue;
+    std::pair<unsigned, unsigned> Key;
+    if (DebugLoc DL = L->getStartLoc(); DL && DL.getLine() != 0)
+      Key = {DL.getLine(), DL.getCol()};
+    else
+      Key = {0, ++NoLocCounter};
+    Groups[Key].push_back(L);
+  }
+
+  SmallVector<SourceLoopEmbedding> Result;
+  Result.reserve(Groups.size());
+  for (auto &KV : Groups) {
+    SourceLoopEmbedding SLE;
+    SLE.Line = KV.first.first;
+    SLE.Col = KV.first.second;
+    SLE.Loops = std::move(KV.second);
+    SLE.Vector = Embedding(Dim, 0.0);
+    for (Loop *L : SLE.Loops)
+      SLE.Vector += computeLoopEmbedding(*L, Emb, Dim);
+    Result.push_back(std::move(SLE));
+  }
+
+  // A source loop's fragments can be visited out of source order after
+  // transforms, so order the groups explicitly.
+  stable_sort(Result, [](const SourceLoopEmbedding &A,
+                         const SourceLoopEmbedding &B) {
+    return std::tie(A.Line, A.Col) < std::tie(B.Line, B.Col);
+  });
+  return Result;
 }
 
 Embedding SymbolicEmbedder::computeEmbeddings(const Instruction &I) const {
@@ -485,6 +540,11 @@ VocabStorage Vocabulary::createDummyVocabForTest(unsigned Dim) {
 Error IR2VecVocabAnalysis::readVocabulary(VocabMap &OpcVocab,
                                           VocabMap &TypeVocab,
                                           VocabMap &ArgVocab) {
+  // The vocab file is a legitimate, user-requested read (-ir2vec-vocab-path),
+  // not something driven by untrusted compiler input, so it must opt out of
+  // the IO sandbox the same way FileManager/ModuleCache etc. do -- otherwise
+  // it aborts with "IO sandbox violation" on every compile.
+  auto BypassSandbox = sys::sandbox::scopedDisable();
   auto BufOrError = MemoryBuffer::getFileOrSTDIN(VocabFile, /*IsText=*/true);
   if (!BufOrError)
     return createFileError(VocabFile, BufOrError.getError());
